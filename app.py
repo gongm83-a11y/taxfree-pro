@@ -1,3 +1,4 @@
+import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
@@ -44,6 +45,7 @@ RECORD_COLS = [
     "refunded",
     "memo",
     "img_hash",
+    "img_thumb",
 ]
 
 
@@ -77,6 +79,7 @@ def load_all_records_df():
         r_df[col] = ""
     r_df["code"] = r_df["code"].astype(str).str.strip().str.upper()
     r_df["img_hash"] = r_df["img_hash"].fillna("").astype(str).str.strip()
+    r_df["img_thumb"] = r_df["img_thumb"].fillna("").astype(str).str.strip()
     for col in ["total_yen", "tax_yen"]:
       r_df[col] = (
           pd.to_numeric(r_df[col], errors="coerce").fillna(0).astype(int)
@@ -138,6 +141,24 @@ def optimize_image_for_ai(image_file, max_width: int = 1024):
   img.save(buf, format="JPEG", quality=85)
   buf.seek(0)
   return Image.open(buf)
+
+
+def create_sheet_thumbnail_b64(image_file, max_width: int = 420):
+  try:
+    img = Image.open(image_file)
+    if img.mode in ("RGBA", "P"):
+      img = img.convert("RGB")
+    w, h = img.size
+    if w > max_width:
+      new_h = int(h * (max_width / float(w)))
+      img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=55)
+    b64_str = base64.b64encode(buf.getvalue()).decode("utf-8")
+    # 구글 시트 단일 셀 글자수 한도(50,000자) 안전 방어
+    return b64_str if len(b64_str) < 42000 else ""
+  except Exception:
+    return ""
 
 
 def analyze_receipt_with_gemini(image_file):
@@ -292,15 +313,20 @@ fx_rate = bar_c2.number_input(
 )
 
 valid_df = my_df[my_df["eligible"] == True]
+excluded_df = my_df[my_df["eligible"] == False]
 tot_spent = int(valid_df["total_yen"].sum())
 tot_refund = int(valid_df["tax_yen"].sum())
 refunded_df = valid_df[valid_df["refunded"] == True]
 done_refund = int(refunded_df["tax_yen"].sum())
 
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("면세 대상 구매", f"¥{tot_spent:,}", f"{len(valid_df)}건 인정")
+c1.metric(
+    "면세 대상 구매",
+    f"¥{tot_spent:,}",
+    f"{len(valid_df)}건 인정 (제외 {len(excluded_df)}건)",
+)
 c2.metric(
-    "예상 환급액",
+    "예상 환급 소비세",
     f"¥{tot_refund:,}",
     f"약 {int(tot_refund * (fx_rate / 100)):,}원",
 )
@@ -314,10 +340,13 @@ c4.metric(
     f"¥{done_refund:,}",
     f"{len(refunded_df)}건 입금됨",
 )
+st.caption(
+    "※ 예상 환급 소비세는 세금 전액 기준이며, 실제 입금액은 백화점·환급대행사 수수료(약 1.5~3.3%) 및 카드사 매입 환율에 따라 일부 차이가 날 수 있습니다."
+)
 
 tab1, tab2, tab3 = st.tabs([
     "📸 원클릭 자동 판독 & 등록",
-    "💰 내 면세 장부 & 출국 체크",
+    "💰 내 장부 & 필터·출국 체크",
     "🗺️ 그림으로 보는 면세 가이드",
 ])
 
@@ -338,10 +367,38 @@ with tab1:
     elif last_res["status"] == "rejected":
       st.toast(f"면세 불가 판정 (장부 미등록 / 잔여: {remain_scans}회)", icon="🚫")
       st.error(
-          f"🚫 **면세 환급 불가 영수증으로 판정되어 장부에 등록되지 않았습니다.** *(AI 스캔 1회 차감됨)*\n"
+          f"🚫 **면세 환급 불가 영수증으로 판정되어 기본 장부에 등록되지 않았습니다.** *(AI 스캔 1회 차감됨)*\n"
           f"- **판정 사유:** {last_res['reason']}\n"
           f"- **판독 내역:** {last_res['store']} / 총액 ¥{last_res['total_yen']:,} (세금 ¥{last_res['tax_yen']:,})"
       )
+      if not last_res.get("force_saved", False):
+        if st.button(
+            "➕ 면세 제외(일반 지출) 항목으로 장부에 남기기 (가계부 기록용)",
+            use_container_width=True,
+        ):
+          new_row = pd.DataFrame([{
+              "code": active_code,
+              "date": datetime.now(JST).strftime("%Y-%m-%d"),
+              "store": last_res["store"],
+              "total_yen": last_res["total_yen"],
+              "tax_yen": last_res["tax_yen"],
+              "rate_type": last_res.get("rate_type", "10%(일반/잡화)"),
+              "eligible": False,
+              "checked_out": False,
+              "refunded": False,
+              "memo": f"[면세제외] {last_res.get('memo', '')}".strip(),
+              "img_hash": last_res.get("img_hash", ""),
+              "img_thumb": last_res.get("img_thumb", ""),
+          }])
+          latest_all = load_all_records_df()
+          if safe_update_records(
+              pd.concat([latest_all, new_row], ignore_index=True)
+          ):
+            st.session_state.last_auto_result["force_saved"] = True
+            st.toast(
+                "면세 제외(일반 지출) 항목으로 장부에 추가되었습니다!", icon="🧾"
+            )
+            st.rerun()
 
   st.subheader("1️⃣ 영수증 사진 업로드 → 원클릭 자동 판독 & 장부 등록")
   if remain_scans <= 0:
@@ -395,6 +452,7 @@ with tab1:
               elif parsed:
                 users_df.at[u_idx, "used_scans"] = used_scans + 1
                 if safe_update_users(users_df):
+                  thumb_b64 = create_sheet_thumbnail_b64(uploaded_img)
                   store_nm = str(parsed.get("store", "미확인 매장")).strip()
                   tot_y = int(parsed.get("total_yen", 0))
                   tax_y = int(parsed.get("tax_yen", 0))
@@ -429,6 +487,7 @@ with tab1:
                         "refunded": False,
                         "memo": memo_tx,
                         "img_hash": img_hash,
+                        "img_thumb": thumb_b64,
                     }])
                     latest_all = load_all_records_df()
                     safe_update_records(
@@ -449,13 +508,18 @@ with tab1:
                         "store": store_nm,
                         "total_yen": tot_y,
                         "tax_yen": tax_y,
+                        "rate_type": r_type,
+                        "memo": memo_tx,
+                        "img_hash": img_hash,
+                        "img_thumb": thumb_b64,
+                        "force_saved": False,
                     }
 
                   st.session_state.scanned_hashes[img_hash] = res_obj
                   st.session_state.last_auto_result = res_obj
                   st.rerun()
 
-  with st.expander("✍️ AI가 못 읽은 영수증 직접 수기 등록하기 (횟수 차감 없음)"):
+  with st.expander("✍️ 수기 영수증 등록 (AI 미인식 / 당일·동일 매장 합산 건)"):
     with st.form("manual_entry_form"):
       f1, f2 = st.columns(2)
       m_date = f1.text_input(
@@ -470,6 +534,9 @@ with tab1:
       m_rate = f5.selectbox(
           "세율 구분", ["10%(일반/잡화)", "8%(식품/의약품)", "혼합(8%+10%)"]
       )
+      m_combined = st.checkbox(
+          "🛍️ 같은 날·동일 매장(백화점·쇼핑몰) 합산 세전 5,000엔 이상 충족 영수증입니다"
+      )
       m_memo = st.text_input(
           "구매 품목 메모", placeholder="예: 동전파스, 과자, 의류 2벌"
       )
@@ -483,11 +550,14 @@ with tab1:
               else int(round(m_total - (m_total / 1.10)))
           )
           supply_val = m_total - final_tax
-          if supply_val < 5000:
+          if supply_val < 5000 and not m_combined:
             st.error(
-                f"🚫 세전 공급가액(¥{supply_val:,})이 면세 최소 기준(¥5,000) 미만이어서 면세 장부에 등록할 수 없습니다."
+                f"🚫 세전 공급가액(¥{supply_val:,})이 ¥5,000 미만입니다. 만약 같은 날·같은 매장의 다른 영수증과 합산해 5,000엔이 넘는다면 위 '합산 충족' 체크박스를 선택해 주세요!"
             )
           else:
+            memo_final = m_memo.strip()
+            if m_combined and "[당일합산]" not in memo_final:
+              memo_final = f"[당일합산] {memo_final}".strip()
             new_row = pd.DataFrame([{
                 "code": active_code,
                 "date": m_date,
@@ -498,8 +568,9 @@ with tab1:
                 "eligible": True,
                 "checked_out": False,
                 "refunded": False,
-                "memo": m_memo.strip(),
+                "memo": memo_final,
                 "img_hash": "",
+                "img_thumb": "",
             }])
             latest_all = load_all_records_df()
             if safe_update_records(
@@ -509,7 +580,7 @@ with tab1:
               st.rerun()
 with tab2:
   head_c1, head_c2 = st.columns([0.65, 0.35])
-  head_c1.subheader("📋 내 면세 장부 & 공항 출국 체크")
+  head_c1.subheader("📋 내 장부 & 공항 출국 체크")
   if not my_df.empty:
     export_df = my_df[[
         "date",
@@ -517,6 +588,7 @@ with tab2:
         "total_yen",
         "tax_yen",
         "rate_type",
+        "eligible",
         "checked_out",
         "refunded",
         "memo",
@@ -527,6 +599,7 @@ with tab2:
         "결제총액(엔)",
         "예상환급액(엔)",
         "세율구분",
+        "면세인정여부",
         "공항세관스캔",
         "환급입금완료",
         "구매품목메모",
@@ -540,47 +613,96 @@ with tab2:
         use_container_width=True,
     )
 
+  st.warning(
+      "🧾 **중요 보관 안내:** 앱에 저장된 영수증 썸네일은 대조 확인용입니다. 출국장 세관 확인 및 카드사 환급 입금이 최종 완료될 때까지 **종이 영수증 원본은 절대 버리지 마세요!**"
+  )
+
   if my_df.empty:
     st.info(
-        "아직 등록된 면세 영수증이 없습니다. 왼쪽 탭에서 영수증 사진을 올려 자동 등록해 보세요!"
+        "아직 등록된 영수증이 없습니다. 왼쪽 탭에서 영수증 사진을 올려 자동 등록해 보세요!"
     )
   else:
+    filter_opt = st.radio(
+        "🔍 장부 필터 보기",
+        [
+            f"전체 ({len(my_df)}건)",
+            f"✅ 면세 인정만 ({len(valid_df)}건)",
+            f"🧾 면세 제외만 ({len(excluded_df)}건)",
+            f"🛫 공항 미스캔만 ({len(valid_df[valid_df['checked_out'] == False])}건)",
+        ],
+        horizontal=True,
+    )
+
     updated_my_rows = []
     state_changed = False
     rate_opts = ["10%(일반/잡화)", "8%(식품/의약품)", "혼합(8%+10%)"]
+    displayed_count = 0
 
     for idx, row in my_df.iterrows():
+      is_el = bool(row["eligible"])
+      prev_out = bool(row["checked_out"])
+      prev_ref = bool(row["refunded"])
+
+      row_dict = row.to_dict()
+      updated_my_rows.append(row_dict)
+
+      if filter_opt.startswith("✅") and not is_el:
+        continue
+      if filter_opt.startswith("🧾") and is_el:
+        continue
+      if filter_opt.startswith("🛫") and (not is_el or prev_out):
+        continue
+
+      displayed_count += 1
       with st.container(border=True):
         c_top1, c_top2 = st.columns([0.75, 0.25])
-        c_top1.markdown(f"#### {row['store']} (`✅ 면세인정`)")
+        if is_el:
+          c_top1.markdown(f"#### {row['store']}  `✅ 면세인정`")
+        else:
+          c_top1.markdown(f"#### {row['store']}  `🧾 면세제외(일반지출)`")
         c_top1.caption(f"📅 {row['date']} · 🏷️ {row['rate_type']}")
+
         if c_top2.button("🗑️ 삭제", key=f"del_pro_{idx}"):
+          updated_my_rows.pop()
           state_changed = True
           continue
 
         m1, m2 = st.columns(2)
         m1.metric("결제 총액", f"¥{int(row['total_yen']):,}")
-        m2.metric("예상 환급액", f"¥{int(row['tax_yen']):,}")
+        if is_el:
+          m2.metric("예상 환급액", f"¥{int(row['tax_yen']):,}")
+        else:
+          m2.metric("예상 환급액", "¥0 (면세 제외)", f"소비세 ¥{int(row['tax_yen']):,}")
+
         if str(row["memo"]).strip():
           st.info(f"📦 품목: {row['memo']}")
 
-        chk1, chk2 = st.columns(2)
-        prev_out = bool(row["checked_out"])
-        prev_ref = bool(row["refunded"])
-        c_out = chk1.checkbox(
-            "🛫 공항 세관 여권스캔 완료", value=prev_out, key=f"pco_{idx}"
-        )
-        c_ref = chk2.checkbox(
-            "💸 실제 환급금 입금 완료", value=prev_ref, key=f"prf_{idx}"
-        )
-        if c_out != prev_out or c_ref != prev_ref:
-          state_changed = True
+        thumb_data = str(row.get("img_thumb", "")).strip()
+        if thumb_data and thumb_data != "nan":
+          with st.expander("🖼️ 영수증 원본 썸네일 보기"):
+            try:
+              st.image(
+                  base64.b64decode(thumb_data),
+                  caption="촬영된 영수증 대조용 이미지",
+                  use_container_width=True,
+              )
+            except Exception:
+              st.caption("이미지를 불러올 수 없습니다.")
 
-        row_dict = row.to_dict()
-        row_dict["checked_out"] = c_out
-        row_dict["refunded"] = c_ref
+        if is_el:
+          chk1, chk2 = st.columns(2)
+          c_out = chk1.checkbox(
+              "🛫 공항 세관 여권스캔 완료", value=prev_out, key=f"pco_{idx}"
+          )
+          c_ref = chk2.checkbox(
+              "💸 실제 환급금 입금 완료", value=prev_ref, key=f"prf_{idx}"
+          )
+          if c_out != prev_out or c_ref != prev_ref:
+            row_dict["checked_out"] = c_out
+            row_dict["refunded"] = c_ref
+            state_changed = True
 
-        with st.expander("✏️ 금액·세율·매장명·품목 수정 (횟수 차감 없음)"):
+        with st.expander("✏️ 금액·세율·면세여부·품목 수정 (횟수 차감 없음)"):
           with st.form(f"edit_form_{idx}"):
             ef1, ef2 = st.columns(2)
             e_store = ef1.text_input("매장명", value=str(row["store"]))
@@ -593,7 +715,7 @@ with tab2:
                 value=int(row["total_yen"]),
             )
             e_tax = ef4.number_input(
-                "예상 환급 소비세(¥)",
+                "소비세(¥)",
                 min_value=0,
                 step=10,
                 value=int(row["tax_yen"]),
@@ -601,6 +723,10 @@ with tab2:
             cur_r = str(row["rate_type"])
             r_idx = rate_opts.index(cur_r) if cur_r in rate_opts else 0
             e_rate = ef5.selectbox("세율 구분", rate_opts, index=r_idx)
+            e_el = st.checkbox(
+                "✅ 면세 환급 대상(면세 인정)으로 포함 (체크 해제 시 일반 지출로 분리)",
+                value=is_el,
+            )
             e_memo = st.text_input("구매 품목 메모", value=str(row["memo"]))
             if st.form_submit_button("💾 수정 내용 저장", use_container_width=True):
               row_dict["store"] = e_store.strip()
@@ -608,31 +734,35 @@ with tab2:
               row_dict["total_yen"] = int(e_tot)
               row_dict["tax_yen"] = int(e_tax)
               row_dict["rate_type"] = e_rate
+              row_dict["eligible"] = bool(e_el)
               row_dict["memo"] = e_memo.strip()
-              updated_my_rows.append(row_dict)
-              rest_rows = []
+
+              all_updated = []
               for j in range(len(my_df)):
-                if j != idx:
+                if j == idx:
+                  all_updated.append(row_dict)
+                else:
                   r_copy = my_df.iloc[j].to_dict()
-                  r_copy["checked_out"] = st.session_state.get(
-                      f"pco_{j}", bool(r_copy["checked_out"])
-                  )
-                  r_copy["refunded"] = st.session_state.get(
-                      f"prf_{j}", bool(r_copy["refunded"])
-                  )
-                  rest_rows.append(r_copy)
+                  if bool(r_copy["eligible"]):
+                    r_copy["checked_out"] = st.session_state.get(
+                        f"pco_{j}", bool(r_copy["checked_out"])
+                    )
+                    r_copy["refunded"] = st.session_state.get(
+                        f"prf_{j}", bool(r_copy["refunded"])
+                    )
+                  all_updated.append(r_copy)
+
               latest_all = load_all_records_df()
               others_df = latest_all[latest_all["code"] != active_code]
-              new_my_df = pd.DataFrame(
-                  updated_my_rows + rest_rows, columns=RECORD_COLS
-              )
+              new_my_df = pd.DataFrame(all_updated, columns=RECORD_COLS)
               if safe_update_records(
                   pd.concat([others_df, new_my_df], ignore_index=True)
               ):
                 st.toast("수정 내용이 저장되었습니다!", icon="✅")
                 st.rerun()
 
-        updated_my_rows.append(row_dict)
+    if displayed_count == 0:
+      st.info("선택하신 필터 조건에 해당하는 영수증이 없습니다.")
 
     if state_changed:
       latest_all = load_all_records_df()
