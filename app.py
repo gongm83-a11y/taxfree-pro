@@ -214,7 +214,7 @@ def analyze_receipt_with_gemini(raw_bytes: bytes):
       "total_yen": 세금포함 총 결제금액(숫자만, 예: 11000),
       "tax_yen": 소비세 금액(숫자만, 영수증에 없으면 total_yen의 약 9.09%로 계산),
       "rate_type": "10%(일반/잡화)" 또는 "8%(식품/의약품)" 또는 "혼합(8%+10%)",
-      "has_tax_free_mark": 영수증에 Tax-Free, 免税, 輸出物品販売場, 税関確認後免税 등의 표기가 있으면 true, 없으면 false,
+      "has_tax_free_mark": 영수증에 Tax-Free, Tax Refund, J-TaxRefund, 免税, 免税還付, 輸出物品販売場, 税関確認後免税 등 면세·환급 관련 표기나 환급용 QR코드가 있으면 true, 없으면 false,
       "is_service_or_dining": 일반 식당 식사, 카페 음료, 숙박, 교통비, 입장권 영수증이면 true, 일반 쇼핑 물품이면 false,
       "memo": "주요 구매 품목 1줄 요약"
     }
