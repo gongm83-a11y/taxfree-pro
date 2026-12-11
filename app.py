@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import re
+import urllib.request
 import pandas as pd
 from PIL import Image
 import streamlit as st
@@ -91,6 +92,16 @@ def safe_update_records(df_to_save: pd.DataFrame):
   else:
     conn.update(worksheet="pro_records", data=df_to_save[RECORD_COLS])
 
+@st.cache_data(ttl=3600)
+def get_live_jpy_rate():
+  try:
+    api_url = "https://er-api.com"
+    req = urllib.request.urlopen(api_url, timeout=3)
+    data = json.loads(req.read().decode("utf-8"))
+    krw_per_1jpy = float(data["rates"]["KRW"])
+    return int(round(krw_per_1jpy * 100))
+  except Exception:
+    return 930
 
 def optimize_image_for_ai(image_file, max_width: int = 1024):
   img = Image.open(image_file)
@@ -238,8 +249,13 @@ bar_c1.info(
     f"🎟️ **이용권:** `{plan_name}` (`{active_code}`{exp_badge})\n\n"
     f"🤖 **잔여 AI 스캔:** **{remain_scans} / {max_scans}회**"
 )
+live_rate = get_live_jpy_rate()
 fx_rate = bar_c2.number_input(
-    "적용 환율(100엔당 원)", min_value=500, max_value=2000, value=930, step=5
+    "실시간 환율(100엔당 원)",
+    min_value=500,
+    max_value=2000,
+    value=live_rate,
+    step=5,
 )
 
 valid_df = my_df[my_df["eligible"] == True]
