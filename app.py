@@ -43,7 +43,6 @@ RECORD_COLS = [
     "memo",
 ]
 
-
 def load_users_df():
   try:
     u_df = conn.read(worksheet="pro_users", ttl=0)
@@ -59,7 +58,6 @@ def load_users_df():
     return u_df
   except Exception:
     return pd.DataFrame(columns=USER_COLS)
-
 
 def load_all_records_df():
   try:
@@ -77,14 +75,12 @@ def load_all_records_df():
   except Exception:
     return pd.DataFrame(columns=RECORD_COLS)
 
-
 def safe_update_records(df_to_save: pd.DataFrame):
   if df_to_save.empty:
     empty_with_cols = pd.DataFrame(columns=RECORD_COLS)
     conn.update(worksheet="pro_records", data=empty_with_cols)
   else:
     conn.update(worksheet="pro_records", data=df_to_save[RECORD_COLS])
-
 
 def analyze_receipt_with_gemini(image_file):
   api_key = st.secrets.get("GEMINI_API_KEY", "")
@@ -94,35 +90,43 @@ def analyze_receipt_with_gemini(image_file):
         "AI 서버 키가 설정되지 않았습니다. 아래 수기 입력을 이용해 주세요.",
     )
 
-  try:
-    client = genai.Client(api_key=api_key)
-    img = Image.open(image_file)
-    prompt = """
-        이 일본 쇼핑 영수증 이미지를 분석해서 아래 JSON 형식으로만 정확히 답해줘. 다른 말은 절대 쓰지 마.
-        {
-          "store": "매장명 (한국어 또는 영어/일본어)",
-          "total_yen": 세금포함 총 결제금액(숫자만, 예: 11000),
-          "tax_yen": 소비세 금액(숫자만, 영수증에 없으면 total_yen의 약 9.09%로 계산),
-          "rate_type": "10%(일반/잡화)" 또는 "8%(식품/의약품)" 또는 "혼합(8%+10%)",
-          "has_tax_free_mark": 영수증에 Tax-Free, 免税, 輸出物品販売場, 税関確認後免税 등의 표기가 있으면 true, 없으면 false,
-          "memo": "주요 구매 품목 1줄 요약"
-        }
-        """
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite", contents=[img, prompt]
-    )
-    raw_text = response.text.strip()
-    match = re.search(r"\{.*\}", raw_text, re.DOTALL)
-    if match:
-      return json.loads(match.group(0)), None
-    return (
-        None,
-        "영수증 글씨를 명확히 읽지 못했습니다. 아래 칸에 직접 입력해 주세요.",
-    )
-  except Exception as e:
-    return None, f"AI 분석 오류 (수기 입력으로 진행 가능): {e}"
+  client = genai.Client(api_key=api_key)
+  img = Image.open(image_file)
+  prompt = """
+    이 일본 쇼핑 영수증 이미지를 분석해서 아래 JSON 형식으로만 정확히 답해줘. 다른 말은 절대 쓰지 마.
+    {
+      "store": "매장명 (한국어 또는 영어/일본어)",
+      "total_yen": 세금포함 총 결제금액(숫자만, 예: 11000),
+      "tax_yen": 소비세 금액(숫자만, 영수증에 없으면 total_yen의 약 9.09%로 계산),
+      "rate_type": "10%(일반/잡화)" 또는 "8%(식품/의약품)" 또는 "혼합(8%+10%)",
+      "has_tax_free_mark": 영수증에 Tax-Free, 免税, 輸出物品販売場, 税関確認後免税 등의 표기가 있으면 true, 없으면 false,
+      "is_service_or_dining": 일반 식당 식사, 카페 음료, 숙박, 교통비, 입장권 영수증이면 true, 일반 쇼핑 물품이면 false,
+      "memo": "주요 구매 품목 1줄 요약"
+    }
+    """
+  for m_name in [
+      "gemini-3.5-flash-lite",
+      "gemini-2.5-flash-lite",
+      "gemini-3.5-flash",
+  ]:
+    try:
+      response = client.models.generate_content(
+          model=m_name, contents=[img, prompt]
+      )
+      raw_text = response.text.strip()
+      match = re.search(r"\{.*\}", raw_text, re.DOTALL)
+      if match:
+        return json.loads(match.group(0)), None
+    except Exception:
+      continue
+  return (
+      None,
+      "❌ 일시적인 서버 혼잡으로 판독에 실패했습니다. (스캔 횟수는 차감되지 않았습니다. 3초 후 다시 눌러주세요!)",
+  )
 
-
+# ==========================================
+# 0단계: 전용 코드(PIN) 인증 화면
+# ==========================================
 if "auth_code" not in st.session_state:
   st.session_state.auth_code = ""
 
@@ -162,6 +166,9 @@ if not st.session_state.auth_code:
   )
   st.stop()
 
+# ==========================================
+# 인증 통과 후 메인 화면 로드
+# ==========================================
 active_code = st.session_state.auth_code
 users_df = load_users_df()
 user_row_idx = users_df[users_df["code"] == active_code].index
@@ -185,8 +192,8 @@ top_c1, top_c2 = st.columns([0.75, 0.25])
 top_c1.title("🧾 일본 신(新) 면세 트래커")
 if top_c2.button("🔒 로그아웃", use_container_width=True):
   st.session_state.auth_code = ""
-  st.session_state.pop("draft_receipt", None)
   st.session_state.pop("scanned_hashes", None)
+  st.session_state.pop("last_auto_result", None)
   st.rerun()
 
 bar_c1, bar_c2 = st.columns([0.7, 0.3])
@@ -215,54 +222,42 @@ c3.metric(
 )
 
 tab1, tab2, tab3 = st.tabs([
-    "📸 영수증 판별 & 등록",
-    "💰 환급 내역 & 체크",
+    "📸 원클릭 자동 판독 & 등록",
+    "💰 내 면세 장부 & 출국 체크",
     "🗺️ 그림으로 보는 면세 가이드",
 ])
 with tab1:
-  st.subheader("1️⃣ 입력 전 3초 면세 가능 여부 판별")
-  with st.container(border=True):
-    st.markdown(
-        "**아래 4가지를 먼저 체크해 보세요 (하나라도 '아니오'면 면세 불가!)**"
-    )
-    q1 = st.checkbox(
-        "✅ 당일·동일 매장 합산 금액이 세전 5,000엔(세후 약 5,400~5,500엔) 이상인가요?",
-        value=True,
-    )
-    q2 = st.checkbox(
-        "✅ 결제 시 점원에게 실물 여권을 제시해 면세 등록을 완료했나요?",
-        value=True,
-    )
-    q3 = st.checkbox(
-        "✅ 일반 면세 가능 매장인가요? (식당 식사, 호텔 숙박, 교통비, 편의점 소액 결제 제외)",
-        value=True,
-    )
-    q4 = st.checkbox(
-        "✅ 출국 전까지 일본 현지에서 뜯거나 먹지 않고 그대로 한국에 가져갈 물건인가요?",
-        value=True,
-    )
-
-    is_eligible = q1 and q2 and q3 and q4
-    if is_eligible:
-      st.success(
-          "🎉 **면세 환급 대상 영수증입니다!** 아래에서 사진을 찍거나 금액을 등록해 주세요."
-      )
-    else:
-      st.error(
-          "🚫 **면세 환급 불가 영수증입니다!** (조건 미충족 시 공항 세관 스캔을 해도 환급되지 않습니다.)"
-      )
-
-  st.subheader("2️⃣ 영수증 사진 스캔 (또는 수기 입력)")
   if "scanned_hashes" not in st.session_state:
     st.session_state.scanned_hashes = {}
 
+  # 직전 스캔 결과 토스트 및 상태 배너 표시
+  last_res = st.session_state.get("last_auto_result")
+  if last_res:
+    if last_res["status"] == "registered":
+      st.toast(
+          f"면세 인정 & 자동 등록 완료! (잔여: {remain_scans}회)", icon="🎉"
+      )
+      st.success(
+          f"🎉 **면세 환급 대상 영수증으로 판정되어 내 장부에 자동 등록되었습니다!**\n"
+          f"- **매장:** {last_res['store']} | **결제총액:** ¥{last_res['total_yen']:,} | **예상환급:** ¥{last_res['tax_yen']:,} *(AI 스캔 1회 차감됨)*"
+      )
+    elif last_res["status"] == "rejected":
+      st.toast(f"면세 불가 판정 (장부 미등록 / 잔여: {remain_scans}회)", icon="🚫")
+      st.error(
+          f"🚫 **면세 환급 불가 영수증으로 판정되어 장부에 등록되지 않았습니다.** *(AI 스캔 1회 차감됨)*\n"
+          f"- **판정 사유:** {last_res['reason']}\n"
+          f"- **판독 내역:** {last_res['store']} / 총액 ¥{last_res['total_yen']:,} (세금 ¥{last_res['tax_yen']:,})"
+      )
+
+  st.subheader("1️⃣ 영수증 사진 업로드 → 원클릭 자동 판독 & 장부 등록")
   if remain_scans <= 0:
     st.warning(
-        "⚠️ **제공된 AI 자동 스캔 횟수를 모두 사용하셨습니다.** 아래 3번 수기 입력 칸으로는 여행 내내 무제한 무료 기록이 가능합니다!"
+        "⚠️ **제공된 AI 자동 스캔 횟수를 모두 사용하셨습니다.** 아래 2번 수기 입력 칸으로는 여행 내내 무제한 무료 등록이 가능합니다!"
     )
   else:
     uploaded_img = st.file_uploader(
-        "영수증 촬영 또는 앨범에서 선택", type=["jpg", "jpeg", "png", "webp"]
+        "영수증 촬영 또는 앨범에서 선택 (자동으로 면세 여부를 판정해 면세 대상만 장부에 등록합니다)",
+        type=["jpg", "jpeg", "png", "webp"],
     )
     if uploaded_img:
       img_bytes = uploaded_img.getvalue()
@@ -273,116 +268,143 @@ with tab1:
       )
       with col_btn:
         if img_hash in st.session_state.scanned_hashes:
-          st.success("✅ 이미 판독된 사진입니다! (추가 차감 없음)")
-          if st.button("🔄 판독 결과 다시 불러오기", use_container_width=True):
-            st.session_state.draft_receipt = st.session_state.scanned_hashes[
-                img_hash
-            ]
-            st.rerun()
+          prev_info = st.session_state.scanned_hashes[img_hash]
+          st.info(
+              f"✅ **이미 판독이 완료된 영수증입니다.** *(추가 횟수 차감 없음)*\n\n"
+              f"- **판정 결과:** {prev_info['badge']}\n"
+              f"- **매장 / 금액:** {prev_info['store']} (¥{prev_info['total_yen']:,})"
+          )
         else:
           st.info(
-              f"버튼을 누르면 AI 스캔 1회가 차감됩니다. (잔여: {remain_scans}회)"
+              f"아래 버튼을 누르면 AI가 영수증을 판독하고, **면세 가능 영수증만 자동으로 장부에 등록**합니다. (잔여: {remain_scans}회)"
           )
           if st.button(
-              "🤖 AI 영수증 자동 분석하기 (1회 차감)",
+              "🤖 영수증 자동 판독 및 등록 실행 (1회 차감)",
               use_container_width=True,
               type="primary",
           ):
-            with st.spinner("영수증 숫자를 판독 중입니다..."):
+            with st.spinner("AI가 영수증을 정밀 판독 중입니다..."):
               parsed, err = analyze_receipt_with_gemini(uploaded_img)
               if err:
-                st.warning(err)
+                st.error(err)
               elif parsed:
+                # 1. AI 판독 성공 시 스캔 횟수 1회 차감
                 users_df.at[u_idx, "used_scans"] = used_scans + 1
                 conn.update(worksheet="pro_users", data=users_df)
-                st.session_state.scanned_hashes[img_hash] = parsed
-                st.session_state.draft_receipt = parsed
-                st.session_state.last_scan_msg = (
-                    "warn"
-                    if not parsed.get("has_tax_free_mark", True)
-                    else "ok"
-                )
+
+                store_nm = str(parsed.get("store", "미확인 매장")).strip()
+                tot_y = int(parsed.get("total_yen", 0))
+                tax_y = int(parsed.get("tax_yen", 0))
+                r_type = str(parsed.get("rate_type", "10%(일반/잡화)"))
+                has_tf = bool(parsed.get("has_tax_free_mark", False))
+                is_srv = bool(parsed.get("is_service_or_dining", False))
+                memo_tx = str(parsed.get("memo", "")).strip()
+
+                # 2. 공식 면세 기준 자동 판정 (Tax-Free 표기 + 서비스/식당 제외 + 세전 5,000엔 이상)
+                supply_price = tot_y - tax_y
+                reasons = []
+                if not has_tf:
+                  reasons.append("영수증 내 'Tax-Free / 免税' 공식 표기 없음")
+                if is_srv:
+                  reasons.append("식당·카페·교통·숙박 등 현지 소비 서비스 영수증")
+                if supply_price < 5000:
+                  reasons.append(
+                      f"세전 공급가액(¥{supply_price:,})이 면세 기준(¥5,000) 미만"
+                  )
+
+                is_valid_tf = len(reasons) == 0
+
+                if is_valid_tf:
+                  # 3-A. 면세 가능 -> 내 장부에 자동 즉시 등록
+                  new_row = pd.DataFrame([{
+                      "code": active_code,
+                      "date": datetime.now(JST).strftime("%Y-%m-%d"),
+                      "store": store_nm,
+                      "total_yen": tot_y,
+                      "tax_yen": tax_y,
+                      "rate_type": r_type,
+                      "eligible": True,
+                      "checked_out": False,
+                      "refunded": False,
+                      "memo": memo_tx,
+                  }])
+                  latest_all = load_all_records_df()
+                  safe_update_records(
+                      pd.concat([latest_all, new_row], ignore_index=True)
+                  )
+                  res_obj = {
+                      "status": "registered",
+                      "badge": "⭕ 면세 인정 (자동 등록 완료)",
+                      "store": store_nm,
+                      "total_yen": tot_y,
+                      "tax_yen": tax_y,
+                  }
+                else:
+                  # 3-B. 면세 불가 -> 횟수만 차감하고 장부 미등록
+                  res_obj = {
+                      "status": "rejected",
+                      "badge": "🚫 면세 불가 (미등록)",
+                      "reason": " / ".join(reasons),
+                      "store": store_nm,
+                      "total_yen": tot_y,
+                      "tax_yen": tax_y,
+                  }
+
+                st.session_state.scanned_hashes[img_hash] = res_obj
+                st.session_state.last_auto_result = res_obj
                 st.rerun()
 
-  if st.session_state.get("last_scan_msg") == "warn":
-    st.warning(
-        "⚠️ 영수증에 'Tax-Free / 免税' 문구가 안 보입니다! 점원에게 면세 등록을 요청했는지 꼭 확인하세요."
-    )
-  elif st.session_state.get("last_scan_msg") == "ok":
-    st.success("판독 완료! 아래 숫자가 원본과 맞는지 3초만 확인하세요.")
-
-  draft = st.session_state.get("draft_receipt", {})
-  with st.form("receipt_verify_form"):
-    st.markdown("##### 3️⃣ 오기입 방지 검수 및 내 장부 저장")
-    f1, f2 = st.columns(2)
-    in_date = f1.text_input(
-        "구매 날짜 (일본 현지 기준)", value=datetime.now(JST).strftime("%Y-%m-%d")
-    )
-    in_store = f2.text_input(
-        "매장명", value=draft.get("store", ""), placeholder="예: 돈키호테 도톤보리점"
-    )
-
-    f3, f4, f5 = st.columns(3)
-    in_total = f3.number_input(
-        "세금포함 결제총액(¥)",
-        min_value=0,
-        step=100,
-        value=int(draft.get("total_yen", 0)),
-    )
-    auto_tax = int(round(in_total - (in_total / 1.10))) if in_total > 0 else 0
-    in_tax = f4.number_input(
-        "환급받을 소비세(¥)",
-        min_value=0,
-        step=10,
-        value=int(draft.get("tax_yen", auto_tax)),
-    )
-    rate_opts = ["10%(일반/잡화)", "8%(식품/의약품)", "혼합(8%+10%)"]
-    ai_rate = draft.get("rate_type", "10%(일반/잡화)")
-    rate_idx = rate_opts.index(ai_rate) if ai_rate in rate_opts else 0
-    in_rate = f5.selectbox("세율 구분", rate_opts, index=rate_idx)
-
-    if in_total > 0 and (in_tax > in_total * 0.12 or in_tax < in_total * 0.05):
-      st.warning(
-          f"⚠️ 결제총액(¥{in_total:,}) 대비 소비세(¥{in_tax:,}) 비율이 일반적이지 않습니다. 영수증의 '内消費税' 금액을 다시 확인하세요!"
+  with st.expander("✍️ AI가 못 읽은 영수증 직접 수기 등록하기 (횟수 차감 없음)"):
+    with st.form("manual_entry_form"):
+      f1, f2 = st.columns(2)
+      m_date = f1.text_input(
+          "구매 날짜", value=datetime.now(JST).strftime("%Y-%m-%d")
       )
-
-    in_memo = st.text_input(
-        "구매 품목 메모 (공항 세관 검사 대비)",
-        value=draft.get("memo", ""),
-        placeholder="예: 동전파스, 과자, 의류 2벌 (캐리어 위탁 전 확인용)",
-    )
-
-    if st.form_submit_button(
-        "✅ 검수 완료 및 내 장부에 저장", use_container_width=True, type="primary"
-    ):
-      if not in_store.strip() or in_total <= 0:
-        st.error("매장명과 결제총액을 정확히 입력해 주세요.")
-      else:
-        new_row = pd.DataFrame([{
-            "code": active_code,
-            "date": in_date,
-            "store": in_store.strip(),
-            "total_yen": in_total,
-            "tax_yen": in_tax,
-            "rate_type": in_rate,
-            "eligible": is_eligible,
-            "checked_out": False,
-            "refunded": False,
-            "memo": in_memo.strip(),
-        }])
-        latest_all = load_all_records_df()
-        updated_all = pd.concat([latest_all, new_row], ignore_index=True)
-        safe_update_records(updated_all)
-        st.session_state.pop("draft_receipt", None)
-        st.session_state.pop("last_scan_msg", None)
-        st.toast("면세 영수증 저장 완료!", icon="✅")
-        st.rerun()
+      m_store = f2.text_input("매장명", placeholder="예: 돈키호테 도톤보리점")
+      f3, f4, f5 = st.columns(3)
+      m_total = f3.number_input("세금포함 결제총액(¥)", min_value=0, step=100)
+      m_tax = f4.number_input(
+          "환급받을 소비세(¥) (0 입력 시 10% 자동계산)", min_value=0, step=10
+      )
+      m_rate = f5.selectbox(
+          "세율 구분", ["10%(일반/잡화)", "8%(식품/의약품)", "혼합(8%+10%)"]
+      )
+      m_memo = st.text_input(
+          "구매 품목 메모", placeholder="예: 동전파스, 과자, 의류 2벌"
+      )
+      if st.form_submit_button("✅ 수기 내역 장부에 추가", use_container_width=True):
+        if not m_store.strip() or m_total <= 0:
+          st.error("매장명과 결제총액을 입력해 주세요.")
+        else:
+          final_tax = (
+              m_tax
+              if m_tax > 0
+              else int(round(m_total - (m_total / 1.10)))
+          )
+          new_row = pd.DataFrame([{
+              "code": active_code,
+              "date": m_date,
+              "store": m_store.strip(),
+              "total_yen": m_total,
+              "tax_yen": final_tax,
+              "rate_type": m_rate,
+              "eligible": True,
+              "checked_out": False,
+              "refunded": False,
+              "memo": m_memo.strip(),
+          }])
+          latest_all = load_all_records_df()
+          safe_update_records(
+              pd.concat([latest_all, new_row], ignore_index=True)
+          )
+          st.toast("수기 입력 내역이 장부에 등록되었습니다!", icon="✅")
+          st.rerun()
 
 with tab2:
-  st.subheader("📋 내 등록 영수증 & 공항 출국 체크")
+  st.subheader("📋 내 면세 장부 & 공항 출국 체크")
   if my_df.empty:
     st.info(
-        "아직 등록된 영수증이 없습니다. 왼쪽 탭에서 첫 영수증을 등록해 보세요!"
+        "아직 등록된 면세 영수증이 없습니다. 왼쪽 탭에서 영수증 사진을 올려 자동 등록해 보세요!"
     )
   else:
     updated_my_rows = []
@@ -390,8 +412,7 @@ with tab2:
     for idx, row in my_df.iterrows():
       with st.container(border=True):
         c_top1, c_top2 = st.columns([0.75, 0.25])
-        badge = "✅ 면세인정" if row["eligible"] else "🚫 면세불가"
-        c_top1.markdown(f"#### {row['store']} (`{badge}`)")
+        c_top1.markdown(f"#### {row['store']} (`✅ 면세인정`)")
         c_top1.caption(f"📅 {row['date']} · 🏷️ {row['rate_type']}")
         if c_top2.button("🗑️ 삭제", key=f"del_pro_{idx}"):
           state_changed = True
