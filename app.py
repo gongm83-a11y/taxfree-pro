@@ -155,6 +155,9 @@ def group_pre_tax_total(df, store, purchase_date):
             continue
         if not parse_bool(item.get("tax_free_done", False)):
             continue
+        # 일본 밖으로 반출할 예정이라고 확인한 구매만 합산 대상에 포함합니다.
+        if not parse_bool(item.get("export_goods", False)):
+            continue
         amount = pre_tax_amount(item)
         if amount is not None:
             total += amount
@@ -421,11 +424,14 @@ total_purchase = int(eligible_df["total_yen"].sum())
 total_tax = int(eligible_df["tax_yen"].sum())
 completed_tax = int(refund_done_df["tax_yen"].sum())
 
-m1, m2, m3, m4 = st.columns(2)
-m1.metric("기록상 조건 충족", yen(total_purchase), f"{len(eligible_df)}건")
-m2.metric("기록상 소비세", yen(total_tax))
-m3.metric("세관 확인 체크", f"{int(eligible_df['checked_out'].sum())}/{len(eligible_df)}건")
-m4.metric("환급 완료 기록", yen(completed_tax), f"{len(refund_done_df)}건")
+# 4개의 지표를 2개씩 두 줄로 배치합니다.
+# st.columns(2)는 2개만 반환하므로 4개 변수에 한 번에 대입하면 ValueError가 발생합니다.
+metric_row1 = st.columns(2)
+metric_row2 = st.columns(2)
+metric_row1[0].metric("기록상 조건 충족", yen(total_purchase), f"{len(eligible_df)}건")
+metric_row1[1].metric("기록상 소비세", yen(total_tax))
+metric_row2[0].metric("세관 확인 체크", f"{int(eligible_df['checked_out'].sum())}/{len(eligible_df)}건")
+metric_row2[1].metric("환급 완료 기록", yen(completed_tax), f"{len(refund_done_df)}건")
 
 st.caption(
     "기록상 소비세는 영수증에 기재된 세액을 합산한 값입니다. "
