@@ -134,8 +134,9 @@ def analyze_receipt_with_gemini(image_file):
   )
 
 
+url_code = st.query_params.get("code", "").strip().upper()
 if "auth_code" not in st.session_state:
-  st.session_state.auth_code = ""
+  st.session_state.auth_code = url_code
 
 if not st.session_state.auth_code:
   st.title("🧾 일본 신(新) 면세 트래커 PRO")
@@ -146,7 +147,7 @@ if not st.session_state.auth_code:
         "발급받으신 **전용 접속 코드**를 입력하시면 고객님만의 독립된 면세 장부가 열립니다."
     )
     input_code = (
-        st.text_input("접속 코드 (예: TEST10)", placeholder="코드를 입력하세요")
+        st.text_input("전용 접속 코드", placeholder="예: JP26-XXXX")
         .strip()
         .upper()
     )
@@ -169,7 +170,42 @@ if not st.session_state.auth_code:
             )
           else:
             st.session_state.auth_code = input_code
+            st.query_params["code"] = input_code
             st.rerun()
+  st.caption(
+      "※ 본 서비스는 여행자의 편의를 돕는 계산·기록 보조 도구이며, 최종 면세 승인 여부는 일본 세관 및 면세점 규정에 따릅니다."
+  )
+  st.stop()
+
+active_code = st.session_state.auth_code
+users_df = load_users_df()
+user_row_idx = users_df[users_df["code"] == active_code].index
+
+if len(user_row_idx) == 0:
+  st.session_state.auth_code = ""
+  st.query_params.clear()
+  st.rerun()
+
+u_idx = user_row_idx[0]
+plan_name = str(users_df.at[u_idx, "plan_name"])
+max_scans = int(users_df.at[u_idx, "max_scans"])
+used_scans = int(users_df.at[u_idx, "used_scans"])
+remain_scans = max(0, max_scans - used_scans)
+
+all_records_df = load_all_records_df()
+my_df = all_records_df[all_records_df["code"] == active_code].reset_index(
+    drop=True
+)
+
+top_c1, top_c2 = st.columns([0.75, 0.25])
+top_c1.title("🧾 일본 신(新) 면세 트래커")
+if top_c2.button("🔒 로그아웃", use_container_width=True):
+  st.session_state.auth_code = ""
+  st.query_params.clear()
+  st.session_state.pop("scanned_hashes", None)
+  st.session_state.pop("last_auto_result", None)
+  st.rerun()
+
   st.caption(
       "※ 본 서비스는 여행자의 편의를 돕는 계산·기록 보조 도구이며, 최종 면세 승인 여부는 일본 세관 및 면세점 규정에 따릅니다."
   )
