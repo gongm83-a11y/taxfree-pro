@@ -196,27 +196,55 @@ def purchase_deadline(purchase_date):
 # ============================================================
 # 2. Google Sheets 읽기/쓰기
 # ============================================================
+# Google Sheets API는 기본적으로 사용자당 분당 읽기 요청 수가 제한됩니다.
+# 화면이 다시 그려질 때마다 같은 시트를 재요청하지 않도록 60초 캐시를 적용합니다.
+SHEETS_READ_CACHE_TTL = 60
+
+
 @st.cache_resource
 def get_connection():
     return st.connection("gsheets", type=GSheetsConnection)
 
 
+@st.cache_data(ttl=SHEETS_READ_CACHE_TTL, max_entries=4, show_spinner=False)
+def _read_sheet_cached(worksheet: str, columns: tuple):
+    """성공한 Google Sheets 읽기 결과만 캐시합니다. 예외는 바깥 함수에서 처리합니다."""
+    df = get_connection().read(worksheet=worksheet, ttl=0)
+    if df is None or df.empty:
+        return pd.DataFrame(columns=list(columns))
+    df = df.copy()
+    for column in columns:
+        if column not in df.columns:
+            df[column] = ""
+    return df[list(columns)]
+
+
 def read_sheet(worksheet, columns):
     try:
-        df = get_connection().read(worksheet=worksheet, ttl=0)
-        if df is None or df.empty:
-            return pd.DataFrame(columns=columns)
-        df = df.copy()
-        for column in columns:
-            if column not in df.columns:
-                df[column] = ""
-        return df[columns]
+        # tuple로 전달해 캐시 키를 안정적으로 유지합니다.
+        return _read_sheet_cached(worksheet, tuple(columns))
     except Exception as exc:
-        st.error(
-            f"Google Sheets의 '{worksheet}' 시트를 읽지 못했습니다. "
-            "시트 이름, 공유 권한, secrets 설정을 확인해 주세요."
+        error_text = str(exc).upper()
+        is_rate_limit = (
+            "429" in error_text
+            or "RESOURCE_EXHAUSTED" in error_text
+            or "RATE_LIMIT_EXCEEDED" in error_text
         )
-        st.caption(f"오류 정보: {exc}")
+        if is_rate_limit:
+            st.error(
+                f"Google Sheets API 읽기 한도 초과(429): '{worksheet}' 시트 요청이 잠시 제한됐습니다. "
+                "시트 이름이나 공유 권한 문제가 아닙니다. 약 60초 후 다시 시도해 주세요."
+            )
+            st.info(
+                "반복 요청을 줄이기 위해 시트 데이터를 60초간 캐시하도록 수정했습니다. "
+                "앱을 여러 번 새로고침하거나 여러 사용자가 동시에 이용하면 제한이 다시 발생할 수 있습니다."
+            )
+        else:
+            st.error(
+                f"Google Sheets의 '{worksheet}' 시트를 읽지 못했습니다. "
+                "시트 이름, 공유 권한, secrets 설정을 확인해 주세요."
+            )
+            st.caption(f"오류 정보: {exc}")
         return None
 
 
@@ -251,6 +279,8 @@ def write_sheet(worksheet, df, columns):
             if column not in clean.columns:
                 clean[column] = ""
         get_connection().update(worksheet=worksheet, data=clean[columns])
+        # 저장 성공 후에만 캐시를 무효화하여 다음 조회에서 최신 값을 읽습니다.
+        _read_sheet_cached.clear()
         return True
     except Exception as exc:
         st.error(
@@ -558,13 +588,9 @@ with tab_scan:
                     new_my = pd.concat([user_latest, pd.DataFrame([row])], ignore_index=True)
                     new_my["eligible"] = new_my.apply(lambda r: record_status(r, new_my), axis=1)
                     if save_user_records(latest, active_code, new_my):
-                        latest_users = load_users()
-                        if latest_users is not None:
-                            match = latest_users[latest_users["code"] == active_code]
-                            if not match.empty:
-                                idx = match.index[0]
-                                current_used = safe_int(latest_users.at[idx, "used_scans"])
-                                save_user_scan_count(latest_users, idx, current_used + 1)
+                        # 상단에서 이미 읽은 사용자 데이터를 재사용해 불필요한 Sheets 읽기를 방지합니다.
+                        current_used = safe_int(users_df.at[user_idx, "used_scans"])
+                        save_user_scan_count(users_df, user_idx, current_used + 1)
                         st.session_state.pending_receipts = [x for x in st.session_state.pending_receipts if x.get("img_hash") != digest]
                         st.success("영수증을 저장했습니다. 같은 매장·날짜의 다른 영수증 합계도 다시 계산했습니다.")
                         st.rerun()
@@ -625,10 +651,8 @@ with tab_scan:
 # ============================================================
 with tab_ledger:
     st.subheader("내 구매 장부")
-    latest_my = load_records()
-    if latest_my is None:
-        st.stop()
-    latest_my = latest_my[latest_my["code"] == active_code].copy().reset_index(drop=True)
+    # 앱 상단에서 이미 읽은 records_df를 재사용합니다. 탭 전환/렌더링 때 추가 API 읽기를 하지 않습니다.
+    latest_my = my_df.copy().reset_index(drop=True)
 
     if latest_my.empty:
         st.info("등록된 내역이 없습니다.")
