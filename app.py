@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
+import io
 import json
 import re
 import pandas as pd
@@ -91,6 +92,20 @@ def safe_update_records(df_to_save: pd.DataFrame):
     conn.update(worksheet="pro_records", data=df_to_save[RECORD_COLS])
 
 
+def optimize_image_for_ai(image_file, max_width: int = 1024):
+  img = Image.open(image_file)
+  if img.mode in ("RGBA", "P"):
+    img = img.convert("RGB")
+  w, h = img.size
+  if w > max_width:
+    new_h = int(h * (max_width / float(w)))
+    img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
+  buf = io.BytesIO()
+  img.save(buf, format="JPEG", quality=85)
+  buf.seek(0)
+  return Image.open(buf)
+
+
 def analyze_receipt_with_gemini(image_file):
   api_key = st.secrets.get("GEMINI_API_KEY", "")
   if not api_key or genai is None:
@@ -100,7 +115,7 @@ def analyze_receipt_with_gemini(image_file):
     )
 
   client = genai.Client(api_key=api_key)
-  img = Image.open(image_file)
+  opt_img = optimize_image_for_ai(image_file)
   prompt = """
     이 일본 쇼핑 영수증 이미지를 분석해서 아래 JSON 형식으로만 정확히 답해줘. 다른 말은 절대 쓰지 마.
     {
@@ -120,7 +135,7 @@ def analyze_receipt_with_gemini(image_file):
   ]:
     try:
       response = client.models.generate_content(
-          model=m_name, contents=[img, prompt]
+          model=m_name, contents=[opt_img, prompt]
       )
       raw_text = response.text.strip()
       match = re.search(r"\{.*\}", raw_text, re.DOTALL)
@@ -134,6 +149,9 @@ def analyze_receipt_with_gemini(image_file):
   )
 
 
+# ==========================================
+# 0단계: 전용 코드(PIN) 인증 및 자동 로그인 유지
+# ==========================================
 url_code = st.query_params.get("code", "").strip().upper()
 if "auth_code" not in st.session_state:
   st.session_state.auth_code = url_code
@@ -177,6 +195,9 @@ if not st.session_state.auth_code:
   )
   st.stop()
 
+# ==========================================
+# 인증 통과 후 메인 화면 로드
+# ==========================================
 active_code = st.session_state.auth_code
 users_df = load_users_df()
 user_row_idx = users_df[users_df["code"] == active_code].index
@@ -191,6 +212,12 @@ plan_name = str(users_df.at[u_idx, "plan_name"])
 max_scans = int(users_df.at[u_idx, "max_scans"])
 used_scans = int(users_df.at[u_idx, "used_scans"])
 remain_scans = max(0, max_scans - used_scans)
+exp_date_disp = str(users_df.at[u_idx, "expire_date"]).strip()
+exp_badge = (
+    f" · 만료일: `{exp_date_disp}`"
+    if exp_date_disp and exp_date_disp != "nan"
+    else ""
+)
 
 all_records_df = load_all_records_df()
 my_df = all_records_df[all_records_df["code"] == active_code].reset_index(
@@ -206,35 +233,10 @@ if top_c2.button("🔒 로그아웃", use_container_width=True):
   st.session_state.pop("last_auto_result", None)
   st.rerun()
 
-  st.caption(
-      "※ 본 서비스는 여행자의 편의를 돕는 계산·기록 보조 도구이며, 최종 면세 승인 여부는 일본 세관 및 면세점 규정에 따릅니다."
-  )
-  st.stop()
-
-active_code = st.session_state.auth_code
-users_df = load_users_df()
-user_row_idx = users_df[users_df["code"] == active_code].index
-
-if len(user_row_idx) == 0:
-  st.session_state.auth_code = ""
-  st.rerun()
-
-u_idx = user_row_idx[0]
-plan_name = str(users_df.at[u_idx, "plan_name"])
-max_scans = int(users_df.at[u_idx, "max_scans"])
-used_scans = int(users_df.at[u_idx, "used_scans"])
-remain_scans = max(0, max_scans - used_scans)
-
-all_records_df = load_all_records_df()
-my_df = all_records_df[all_records_df["code"] == active_code].reset_index(
-    drop=True
-)
-
-
-
 bar_c1, bar_c2 = st.columns([0.7, 0.3])
 bar_c1.info(
-    f"🎟️ **이용권:** `{plan_name}` (`{active_code}`) | 🤖 **잔여 AI 스캔:** **{remain_scans} / {max_scans}회**"
+    f"🎟️ **이용권:** `{plan_name}` (`{active_code}`{exp_badge})\n\n"
+    f"🤖 **잔여 AI 스캔:** **{remain_scans} / {max_scans}회**"
 )
 fx_rate = bar_c2.number_input(
     "적용 환율(100엔당 원)", min_value=500, max_value=2000, value=930, step=5
@@ -424,28 +426,58 @@ with tab1:
               if m_tax > 0
               else int(round(m_total - (m_total / 1.10)))
           )
-          new_row = pd.DataFrame([{
-              "code": active_code,
-              "date": m_date,
-              "store": m_store.strip(),
-              "total_yen": m_total,
-              "tax_yen": final_tax,
-              "rate_type": m_rate,
-              "eligible": True,
-              "checked_out": False,
-              "refunded": False,
-              "memo": m_memo.strip(),
-              "img_hash": "",
-          }])
-          latest_all = load_all_records_df()
-          safe_update_records(
-              pd.concat([latest_all, new_row], ignore_index=True)
-          )
-          st.toast("수기 입력 내역이 장부에 등록되었습니다!", icon="✅")
-          st.rerun()
+          supply_val = m_total - final_tax
+          if supply_val < 5000:
+            st.error(
+                f"🚫 세전 공급가액(¥{supply_val:,})이 면세 최소 기준(¥5,000) 미만이어서 면세 장부에 등록할 수 없습니다."
+            )
+          else:
+            new_row = pd.DataFrame([{
+                "code": active_code,
+                "date": m_date,
+                "store": m_store.strip(),
+                "total_yen": m_total,
+                "tax_yen": final_tax,
+                "rate_type": m_rate,
+                "eligible": True,
+                "checked_out": False,
+                "refunded": False,
+                "memo": m_memo.strip(),
+                "img_hash": "",
+            }])
+            latest_all = load_all_records_df()
+            safe_update_records(
+                pd.concat([latest_all, new_row], ignore_index=True)
+            )
+            st.toast("수기 입력 내역이 장부에 등록되었습니다!", icon="✅")
+            st.rerun()
 
 with tab2:
-  st.subheader("📋 내 면세 장부 & 공항 출국 체크")
+  head_c1, head_c2 = st.columns([0.65, 0.35])
+  head_c1.subheader("📋 내 면세 장부 & 공항 출국 체크")
+  if not my_df.empty:
+    export_df = my_df[
+        ["date", "store", "total_yen", "tax_yen", "rate_type", "checked_out", "refunded", "memo"]
+    ].copy()
+    export_df.columns = [
+        "구매날짜",
+        "매장명",
+        "결제총액(엔)",
+        "예상환급액(엔)",
+        "세율구분",
+        "공항세관스캔",
+        "환급입금완료",
+        "구매품목메모",
+    ]
+    csv_bytes = export_df.to_csv(index=False).encode("utf-8-sig")
+    head_c2.download_button(
+        "📥 엑셀(CSV) 내보내기",
+        data=csv_bytes,
+        file_name=f"japan_taxfree_{active_code}.csv",
+        mime="text/csv",
+        use_container_width=True,
+    )
+
   if my_df.empty:
     st.info(
         "아직 등록된 면세 영수증이 없습니다. 왼쪽 탭에서 영수증 사진을 올려 자동 등록해 보세요!"
@@ -483,6 +515,43 @@ with tab2:
         row_dict = row.to_dict()
         row_dict["checked_out"] = c_out
         row_dict["refunded"] = c_ref
+
+        with st.expander("✏️ 금액·매장명·품목 수정 (횟수 차감 없음)"):
+          with st.form(f"edit_form_{idx}"):
+            ef1, ef2 = st.columns(2)
+            e_store = ef1.text_input("매장명", value=str(row["store"]))
+            e_date = ef2.text_input("날짜", value=str(row["date"]))
+            ef3, ef4 = st.columns(2)
+            e_tot = ef3.number_input(
+                "결제 총액(¥)", min_value=0, step=100, value=int(row["total_yen"])
+            )
+            e_tax = ef4.number_input(
+                "예상 환급 소비세(¥)", min_value=0, step=10, value=int(row["tax_yen"])
+            )
+            e_memo = st.text_input("구매 품목 메모", value=str(row["memo"]))
+            if st.form_submit_button("💾 수정 내용 저장", use_container_width=True):
+              row_dict["store"] = e_store.strip()
+              row_dict["date"] = e_date.strip()
+              row_dict["total_yen"] = int(e_tot)
+              row_dict["tax_yen"] = int(e_tax)
+              row_dict["memo"] = e_memo.strip()
+              updated_my_rows.append(row_dict)
+              rest_rows = [
+                  my_df.iloc[j].to_dict()
+                  for j in range(len(my_df))
+                  if j != idx
+              ]
+              latest_all = load_all_records_df()
+              others_df = latest_all[latest_all["code"] != active_code]
+              new_my_df = pd.DataFrame(
+                  updated_my_rows + rest_rows, columns=RECORD_COLS
+              )
+              safe_update_records(
+                  pd.concat([others_df, new_my_df], ignore_index=True)
+              )
+              st.toast("수정 내용이 저장되었습니다!", icon="✅")
+              st.rerun()
+
         updated_my_rows.append(row_dict)
 
     if state_changed:
