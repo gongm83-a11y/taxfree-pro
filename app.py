@@ -41,7 +41,9 @@ RECORD_COLS = [
     "checked_out",
     "refunded",
     "memo",
+    "img_hash",
 ]
+
 
 def load_users_df():
   try:
@@ -59,12 +61,17 @@ def load_users_df():
   except Exception:
     return pd.DataFrame(columns=USER_COLS)
 
+
 def load_all_records_df():
   try:
     r_df = conn.read(worksheet="pro_records", ttl=0)
     if r_df.empty:
       return pd.DataFrame(columns=RECORD_COLS)
+    for col in RECORD_COLS:
+      if col not in r_df.columns:
+        r_df[col] = ""
     r_df["code"] = r_df["code"].astype(str).str.strip().str.upper()
+    r_df["img_hash"] = r_df["img_hash"].fillna("").astype(str).str.strip()
     for col in ["total_yen", "tax_yen"]:
       r_df[col] = (
           pd.to_numeric(r_df[col], errors="coerce").fillna(0).astype(int)
@@ -75,12 +82,14 @@ def load_all_records_df():
   except Exception:
     return pd.DataFrame(columns=RECORD_COLS)
 
+
 def safe_update_records(df_to_save: pd.DataFrame):
   if df_to_save.empty:
     empty_with_cols = pd.DataFrame(columns=RECORD_COLS)
     conn.update(worksheet="pro_records", data=empty_with_cols)
   else:
     conn.update(worksheet="pro_records", data=df_to_save[RECORD_COLS])
+
 
 def analyze_receipt_with_gemini(image_file):
   api_key = st.secrets.get("GEMINI_API_KEY", "")
@@ -124,9 +133,7 @@ def analyze_receipt_with_gemini(image_file):
       "❌ 일시적인 서버 혼잡으로 판독에 실패했습니다. (스캔 횟수는 차감되지 않았습니다. 3초 후 다시 눌러주세요!)",
   )
 
-# ==========================================
-# 0단계: 전용 코드(PIN) 인증 화면
-# ==========================================
+
 if "auth_code" not in st.session_state:
   st.session_state.auth_code = ""
 
@@ -138,9 +145,11 @@ if not st.session_state.auth_code:
     st.markdown(
         "발급받으신 **전용 접속 코드**를 입력하시면 고객님만의 독립된 면세 장부가 열립니다."
     )
-    input_code = st.text_input(
-        "접속 코드 (예: TEST10)", placeholder="코드를 입력하세요"
-    ).strip().upper()
+    input_code = (
+        st.text_input("접속 코드 (예: TEST10)", placeholder="코드를 입력하세요")
+        .strip()
+        .upper()
+    )
     if st.button("🚀 내 면세 장부 열기", use_container_width=True, type="primary"):
       if not input_code:
         st.warning("접속 코드를 입력해 주세요.")
@@ -166,9 +175,6 @@ if not st.session_state.auth_code:
   )
   st.stop()
 
-# ==========================================
-# 인증 통과 후 메인 화면 로드
-# ==========================================
 active_code = st.session_state.auth_code
 users_df = load_users_df()
 user_row_idx = users_df[users_df["code"] == active_code].index
@@ -230,7 +236,6 @@ with tab1:
   if "scanned_hashes" not in st.session_state:
     st.session_state.scanned_hashes = {}
 
-  # 직전 스캔 결과 토스트 및 상태 배너 표시
   last_res = st.session_state.get("last_auto_result")
   if last_res:
     if last_res["status"] == "registered":
@@ -262,18 +267,29 @@ with tab1:
     if uploaded_img:
       img_bytes = uploaded_img.getvalue()
       img_hash = hashlib.md5(img_bytes).hexdigest()
+      saved_hashes = (
+          set(my_df["img_hash"].tolist()) if not my_df.empty else set()
+      )
       col_img, col_btn = st.columns([0.45, 0.55])
       col_img.image(
           uploaded_img, caption="업로드된 영수증 원본", use_container_width=True
       )
       with col_btn:
-        if img_hash in st.session_state.scanned_hashes:
-          prev_info = st.session_state.scanned_hashes[img_hash]
-          st.info(
-              f"✅ **이미 판독이 완료된 영수증입니다.** *(추가 횟수 차감 없음)*\n\n"
-              f"- **판정 결과:** {prev_info['badge']}\n"
-              f"- **매장 / 금액:** {prev_info['store']} (¥{prev_info['total_yen']:,})"
-          )
+        if (
+            img_hash in st.session_state.scanned_hashes
+            or img_hash in saved_hashes
+        ):
+          prev_info = st.session_state.scanned_hashes.get(img_hash)
+          if prev_info:
+            st.info(
+                f"✅ **이미 판독이 완료된 영수증입니다.** *(추가 차감 및 중복 등록 없음)*\n\n"
+                f"- **판정 결과:** {prev_info['badge']}\n"
+                f"- **매장 / 금액:** {prev_info['store']} (¥{prev_info['total_yen']:,})"
+            )
+          else:
+            st.info(
+                "✅ **이미 내 장부에 등록 완료된 영수증입니다.** *(새로고침/재접속 시에도 중복 차감 및 중복 등록이 차단됩니다)*"
+            )
         else:
           st.info(
               f"아래 버튼을 누르면 AI가 영수증을 판독하고, **면세 가능 영수증만 자동으로 장부에 등록**합니다. (잔여: {remain_scans}회)"
@@ -288,7 +304,6 @@ with tab1:
               if err:
                 st.error(err)
               elif parsed:
-                # 1. AI 판독 성공 시 스캔 횟수 1회 차감
                 users_df.at[u_idx, "used_scans"] = used_scans + 1
                 conn.update(worksheet="pro_users", data=users_df)
 
@@ -300,7 +315,6 @@ with tab1:
                 is_srv = bool(parsed.get("is_service_or_dining", False))
                 memo_tx = str(parsed.get("memo", "")).strip()
 
-                # 2. 공식 면세 기준 자동 판정 (Tax-Free 표기 + 서비스/식당 제외 + 세전 5,000엔 이상)
                 supply_price = tot_y - tax_y
                 reasons = []
                 if not has_tf:
@@ -315,7 +329,6 @@ with tab1:
                 is_valid_tf = len(reasons) == 0
 
                 if is_valid_tf:
-                  # 3-A. 면세 가능 -> 내 장부에 자동 즉시 등록
                   new_row = pd.DataFrame([{
                       "code": active_code,
                       "date": datetime.now(JST).strftime("%Y-%m-%d"),
@@ -327,6 +340,7 @@ with tab1:
                       "checked_out": False,
                       "refunded": False,
                       "memo": memo_tx,
+                      "img_hash": img_hash,
                   }])
                   latest_all = load_all_records_df()
                   safe_update_records(
@@ -340,7 +354,6 @@ with tab1:
                       "tax_yen": tax_y,
                   }
                 else:
-                  # 3-B. 면세 불가 -> 횟수만 차감하고 장부 미등록
                   res_obj = {
                       "status": "rejected",
                       "badge": "🚫 면세 불가 (미등록)",
@@ -392,6 +405,7 @@ with tab1:
               "checked_out": False,
               "refunded": False,
               "memo": m_memo.strip(),
+              "img_hash": "",
           }])
           latest_all = load_all_records_df()
           safe_update_records(
