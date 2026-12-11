@@ -537,7 +537,7 @@ with tab1:
               is_srv = bool(parsed.get("is_service_or_dining", False))
               memo_tx = str(parsed.get("memo", "")).strip()
 
-              if is_srv:or not has_tf:
+              if is_srv or not has_tf:
                 res_item = {
                     "status": "rejected",
                     "reason": "식당·카페·교통·숙박 등 현지 소비 서비스 영수증",
