@@ -288,8 +288,7 @@ def analyze_receipt_with_gemini(raw_bytes: bytes):
       continue
   return (
       None,
-      f"❌ AI 판독에 실패했습니다. (스캔 횟수는 차감되지 않았습니다. 3초 후 다시 시도해 주세요! / 상세: {last_err[:80]})",
-  )
+      
 url_code = st.query_params.get("code", "").strip().upper()
 if url_code:
   st.session_state.auth_code = url_code
