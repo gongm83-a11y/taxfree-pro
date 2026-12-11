@@ -143,7 +143,7 @@ def optimize_image_for_ai(image_file, max_width: int = 1024):
   return Image.open(buf)
 
 
-def create_sheet_thumbnail_b64(image_file, max_width: int = 420):
+def create_sheet_thumbnail_b64(image_file, max_width: int = 300):
   try:
     img = Image.open(image_file)
     if img.mode in ("RGBA", "P"):
@@ -153,10 +153,9 @@ def create_sheet_thumbnail_b64(image_file, max_width: int = 420):
       new_h = int(h * (max_width / float(w)))
       img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=55)
+    img.save(buf, format="JPEG", quality=40)
     b64_str = base64.b64encode(buf.getvalue()).decode("utf-8")
-    # 구글 시트 단일 셀 글자수 한도(50,000자) 안전 방어
-    return b64_str if len(b64_str) < 42000 else ""
+    return b64_str if len(b64_str) < 48000 else ""
   except Exception:
     return ""
 
