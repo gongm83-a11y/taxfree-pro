@@ -101,7 +101,7 @@ def load_all_records_df():
           .apply(
               lambda v: v
               if isinstance(v, bool)
-              else str(v).strip().lower() in ("true", "1", "yes", "y")
+              else str(v).strip().lower() in ("true", "1", "1.0", "yes", "y", "참")
           )
           .astype(bool)
       )
@@ -537,7 +537,7 @@ with tab1:
               is_srv = bool(parsed.get("is_service_or_dining", False))
               memo_tx = str(parsed.get("memo", "")).strip()
 
-              if is_srv:
+              if is_srv: or not has_tf:
                 res_item = {
                     "status": "rejected",
                     "reason": "식당·카페·교통·숙박 등 현지 소비 서비스 영수증",
