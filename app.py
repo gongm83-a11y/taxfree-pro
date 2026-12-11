@@ -255,6 +255,7 @@ def analyze_receipt_with_gemini(raw_bytes: bytes):
       f"❌ AI 판독 실패 (스캔 횟수 미차감). 에러 상세: {last_err[:150]}",
   )
 
+url_code = st.query_params.get("code", "").strip().upper()
 
 if url_code:
   st.session_state.auth_code = url_code
