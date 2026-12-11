@@ -219,6 +219,60 @@ def analyze_receipt_with_gemini(raw_bytes: bytes):
       "memo": "주요 구매 품목 1줄 요약"
     }
     """
+
+  # 기본 후보군 + API 키에서 실제 사용 가능한 Flash 모델 자동 탐색
+  candidates = [
+      "gemini-2.5-flash",
+      "gemini-2.5-flash-lite",
+      "gemini-3-flash-preview",
+      "gemini-3.5-flash-lite",
+  ]
+  try:
+    for m in client.models.list():
+      m_id = getattr(m, "name", "").replace("models/", "")
+      if "flash" in m_id and "audio" not in m_id and "tts" not in m_id and "image" not in m_id:
+        if m_id not in candidates:
+          candidates.append(m_id)
+  except Exception:
+    pass
+
+  last_err = ""
+  for m_name in candidates:
+    try:
+      response = client.models.generate_content(
+          model=m_name, contents=[pil_img, prompt]
+      )
+      raw_text = (response.text or "").strip()
+      match = re.search(r"\{.*\}", raw_text, re.DOTALL)
+      if match:
+        return json.loads(match.group(0)), None
+    except Exception as e:
+      last_err = f"[{m_name}] {str(e)}"
+      continue
+
+  return (
+      None,
+      f"❌ AI 판독 실패 (스캔 횟수 미차감). 에러 상세: {last_err[:150]}",
+  )
+
+        "AI 서버 키가 설정되지 않았습니다. 아래 수기 입력을 이용해 주세요.",
+    )
+
+  client = genai.Client(api_key=api_key)
+  pil_img = optimize_pil_for_ai(raw_bytes)
+  prompt = """
+    이 일본 쇼핑 영수증 이미지를 분석해서 아래 JSON 형식으로만 정확히 답해줘. 다른 말은 절대 쓰지 마.
+    {
+      "date": "영수증 구매 날짜 YYYY-MM-DD (없으면 빈 문자열)",
+      "store": "매장명 (한국어 또는 영어/일본어)",
+      "total_yen": 세금포함 총 결제금액(숫자만, 예: 11000),
+      "tax_yen": 소비세 금액(숫자만, 영수증에 없으면 total_yen의 약 9.09%로 계산),
+      "rate_type": "10%(일반/잡화)" 또는 "8%(식품/의약품)" 또는 "혼합(8%+10%)",
+      "has_tax_free_mark": 영수증에 Tax-Free, 免税, 輸出物品販売場, 税関確認後免税 등의 표기가 있으면 true, 없으면 false,
+      "is_service_or_dining": 일반 식당 식사, 카페 음료, 숙박, 교통비, 입장권 영수증이면 true, 일반 쇼핑 물품이면 false,
+      "memo": "주요 구매 품목 1줄 요약"
+    }
+    """
   last_err = ""
   for m_name in MODEL_CANDIDATES:
     try:
