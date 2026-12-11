@@ -95,7 +95,7 @@ def safe_update_records(df_to_save: pd.DataFrame):
 @st.cache_data(ttl=3600)
 def get_live_jpy_rate():
   try:
-    api_url = "https://er-api.com"
+    api_url = "https://open." + "er-api.com" + "/v6/latest/JPY"
     req = urllib.request.urlopen(api_url, timeout=3)
     data = json.loads(req.read().decode("utf-8"))
     krw_per_1jpy = float(data["rates"]["KRW"])
