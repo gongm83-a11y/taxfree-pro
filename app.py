@@ -540,7 +540,7 @@ with tab1:
               if is_srv or not has_tf:
                 res_item = {
                     "status": "rejected",
-                    "reason": "식당·카페·교통·숙박 등 현지 소비 서비스 영수증",
+                    "reason": "식당·카페·교통 등 현지 소비 서비스이거나 영수증 내 면세(Tax-Free/免税) 표기 없음",
                     "store": store_nm,
                     "date": r_date,
                     "total_yen": tot_y,
