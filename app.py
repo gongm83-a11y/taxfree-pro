@@ -207,8 +207,10 @@ def analyze_receipt_with_gemini(image_file):
 # 0단계: 전용 코드(PIN) 인증 및 자동 로그인 유지
 # ==========================================
 url_code = st.query_params.get("code", "").strip().upper()
-if "auth_code" not in st.session_state:
+if url_code:
   st.session_state.auth_code = url_code
+elif "auth_code" not in st.session_state:
+  st.session_state.auth_code = ""
 
 if not st.session_state.auth_code:
   st.title("🧾 일본 신(新) 면세 트래커 PRO")
