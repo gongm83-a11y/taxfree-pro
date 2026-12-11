@@ -230,13 +230,7 @@ my_df = all_records_df[all_records_df["code"] == active_code].reset_index(
     drop=True
 )
 
-top_c1, top_c2 = st.columns([0.75, 0.25])
-top_c1.title("🧾 일본 신(新) 면세 트래커")
-if top_c2.button("🔒 로그아웃", use_container_width=True):
-  st.session_state.auth_code = ""
-  st.session_state.pop("scanned_hashes", None)
-  st.session_state.pop("last_auto_result", None)
-  st.rerun()
+
 
 bar_c1, bar_c2 = st.columns([0.7, 0.3])
 bar_c1.info(
