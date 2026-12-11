@@ -537,48 +537,6 @@ with tab1:
               is_srv = bool(parsed.get("is_service_or_dining", False))
               memo_tx = str(parsed.get("memo", "")).strip()
 
-              reasons = []
-              if not has_tf:
-                reasons.append("영수증 내 'Tax-Free / 免税' 공식 표기 없음")
-              if is_srv:
-                reasons.append("식당·카페·교통·숙박 등 현지 소비 서비스 영수증")
-
-              if len(reasons) == 0:
-                row_dict = {
-                    "code": active_code,
-                    "date": r_date,
-                    "store": store_nm,
-                    "total_yen": tot_y,
-                    "tax_yen": tax_y,
-                    "rate_type": r_type,
-                    "eligible": True,
-                    "checked_out": False,
-                    "refunded": False,
-                    "memo": memo_tx,
-                    "img_hash": img_h,
-                    "img_thumb": thumb_b64,
-                }
-                new_rows_to_add.append(row_dict)
-                working_df = pd.concat(
-                    [working_df, pd.DataFrame([row_dict])], ignore_index=True
-                )
-                grp_total = calc_group_pre_tax_total(
-                    working_df, r_date, store_nm
-                )
-                if grp_total >= 5000:
-                  note_msg = f"✅ 면세 확인 조건 충족 (당일 동일 매장 누적 세전 ¥{grp_total:,})"
-                else:
-                  note_msg = f"⏳ 당일 동일 매장 합산 대기 중 (현재 누적 세전 ¥{grp_total:,} / 5,000엔 기준)"
-
-                res_item = {
-                    "status": "registered",
-                    "store": store_nm,
-                    "date": r_date,
-                    "total_yen": tot_y,
-                    "tax_yen": tax_y,
-                    "note": note_msg,
-                }
-              else:
               if is_srv:
                 res_item = {
                     "status": "rejected",
