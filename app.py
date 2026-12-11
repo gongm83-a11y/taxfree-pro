@@ -579,9 +579,10 @@ with tab1:
                     "note": note_msg,
                 }
               else:
+              if is_srv:
                 res_item = {
                     "status": "rejected",
-                    "reason": " / ".join(reasons),
+                    "reason": "식당·카페·교통·숙박 등 현지 소비 서비스 영수증",
                     "store": store_nm,
                     "date": r_date,
                     "total_yen": tot_y,
@@ -592,6 +593,46 @@ with tab1:
                     "img_thumb": thumb_b64,
                     "force_saved": False,
                 }
+              else:
+                warn_tag = "" if has_tf else " [⚠️면세표기 확인필요]"
+                final_memo = f"{memo_tx}{warn_tag}".strip()
+                row_dict = {
+                    "code": active_code,
+                    "date": r_date,
+                    "store": store_nm,
+                    "total_yen": tot_y,
+                    "tax_yen": tax_y,
+                    "rate_type": r_type,
+                    "eligible": True,
+                    "checked_out": False,
+                    "refunded": False,
+                    "memo": final_memo,
+                    "img_hash": img_h,
+                    "img_thumb": thumb_b64,
+                }
+                new_rows_to_add.append(row_dict)
+                working_df = pd.concat(
+                    [working_df, pd.DataFrame([row_dict])], ignore_index=True
+                )
+                grp_total = calc_group_pre_tax_total(
+                    working_df, r_date, store_nm
+                )
+                if grp_total >= 5000:
+                  note_msg = f"✅ 면세 확인 조건 충족 (당일 동일 매장 누적 세전 ¥{grp_total:,})"
+                else:
+                  note_msg = f"⏳ 당일 동일 매장 합산 대기 중 (현재 누적 세전 ¥{grp_total:,} / 5,000엔 기준)"
+                if not has_tf:
+                  note_msg += " · ⚠️ 영수증 원본의 면세 표기를 한 번 더 확인하세요."
+
+                res_item = {
+                    "status": "registered",
+                    "store": store_nm,
+                    "date": r_date,
+                    "total_yen": tot_y,
+                    "tax_yen": tax_y,
+                    "note": note_msg,
+                }
+
 
               st.session_state.scanned_hashes[img_h] = res_item
               batch_res.append(res_item)
